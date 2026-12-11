@@ -205,18 +205,20 @@ fn main() -> std::io::Result<()> {
 
     Ok(())
 }
-2. クライアント側（PC B・PC C：src/main.rs）ブロードキャストでは、自分が入力していないタイミングでもサーバーからメッセージが届くため、クライアント側でも「受信専用スレッド」と「入力・送信ループ」を分けるのがポイントです。Rustuse std::io::{self, BufRead, BufReader, Write};
+2. クライアント側（PC B・PC C：src/main.rs）ブロードキャストでは、自分が入力していないタイミングでもサーバーからメッセージが届くため、クライアント側でも「受信専用スレッド」と「入力・送信ループ」を分けるのがポイントです。
+
+use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpStream};
 use std::thread;
 
-fn main() -> std::io::Result<()> {
-    let server_addr = "<PC_A_のIPアドレス>:7878";
+fn main() -> io::Result<()> {
+    let server_addr = "192.168.3.11:7878";
     let mut stream = TcpStream::connect(server_addr)?;
     println!("{} に接続しました。メッセージを入力してEnter（quitで終了）", server_addr);
 
     // サーバーからの配信を受信する専用スレッド
     let reader_stream = stream.try_clone()?;
-    thread::spawn(move || {
+    let reader_handle = thread::spawn(move || {
         let reader = BufReader::new(reader_stream);
         for line in reader.lines() {
             match line {
@@ -237,6 +239,8 @@ fn main() -> std::io::Result<()> {
         stream.write_all(format!("{}\n", input).as_bytes())?;
         stream.flush()?;
     }
+
+    let _ = reader_handle.join();
 
     Ok(())
 }
