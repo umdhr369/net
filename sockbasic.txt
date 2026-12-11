@@ -1,0 +1,95 @@
+「fock通信」は、おそらくソケット通信（socket、もしくは fork との混同）のことと推測し、外部ライブラリ不要の Rust 標準ライブラリ（std::net）を使った一番シンプルな TCP 通信サンプルを用意しました。
+
+まずは PC A（受信・サーバー側） と PC B（送信・クライアント側） の2台でメッセージをやり取りしてみましょう。
+1. プロジェクトの作成
+
+2台の Ubuntu PC それぞれで、まずはプロジェクトを作ります。
+Bash
+
+cargo new net_demo
+cd net_demo
+
+2. サンプルコード
+PC A（サーバー側：src/main.rs）
+
+ポート 7878 で待ち受け、接続してきたクライアントからのメッセージを受信して表示します。
+Rust
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+
+fn main() -> std::io::Result<()> {
+    // すべてのネットワークインターフェース（0.0.0.0）の 7878 番ポートで待ち受け
+    let listener = TcpListener::bind("0.0.0.0:7878")?;
+    println!("サーバー起動中... 0.0.0.0:7878 で待機しています");
+
+    for stream in listener.incoming() {
+        match stream {
+            Ok(mut stream) => {
+                let peer = stream.peer_addr()?;
+                println!("接続されました: {}", peer);
+
+                let mut reader = BufReader::new(stream.try_clone()?);
+                let mut line = String::new();
+
+                // 1行読み込んで表示し、応答を返す
+                if reader.read_line(&mut line)? > 0 {
+                    println!("受信メッセージ: {}", line.trim_end());
+                    let reply = format!("サーバーが受信しました: {}\n", line.trim());
+                    stream.write_all(reply.as_bytes())?;
+                }
+            }
+            Err(e) => {
+                eprintln!("接続エラー: {}", e);
+            }
+        }
+    }
+    Ok(())
+}
+
+PC B（クライアント側：src/main.rs）
+
+PC A の IP アドレスを指定して接続し、メッセージを1行送信して返答を受け取ります。
+（※ <PC_A_のIPアドレス> は実際の IP に書き換えてください）
+Rust
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
+
+fn main() -> std::io::Result<()> {
+    let server_addr = "<PC_A_のIPアドレス>:7878";
+    println!("{} に接続しています...", server_addr);
+
+    let mut stream = TcpStream::connect(server_addr)?;
+    stream.write_all(b"Hello from PC B!\n")?;
+
+    let mut reader = BufReader::new(stream);
+    let mut response = String::new();
+    reader.read_line(&mut response)?;
+
+    println!("サーバーからの返信: {}", response.trim_end());
+    Ok(())
+}
+
+3. 2台での動かし方
+
+    PC A の IP アドレスを確認する
+    PC A のターミナルで以下を実行し、192.168.x.x のようなローカル IP アドレスを確認します。
+    Bash
+
+    ip -4 addr show scope global
+
+    PC A でサーバーを起動する
+    Bash
+
+    cargo run
+
+    （※ Ubuntu で ufw などのファイアウォールを有効にしている場合は、事前に sudo ufw allow 7878/tcp でポートを開けておきます）
+
+    PC B のコードの IP アドレスを書き換えて実行する
+    server_addr を 192.168.x.x:7878 に変更し、PC B で実行します。
+    Bash
+
+    cargo run
+
+2台で通信できたら、次は PC B と PC C から同時に接続したり、双方向でチャットのようにやり取りしたりと拡張しやすくなります。
