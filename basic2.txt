@@ -1,1 +1,119 @@
+ust の標準ライブラリだけで3台の PC（PC A・PC B・PC C）から同時接続を受けつつ、双方向（サーバーからクライアントへの返信・通知や、クライアント側の継続送信）でやり取りするには、クライアントごとにスレッド（std::thread::spawn）を分けるのが最もシンプルでわかりやすい方法です。
 
+前ターンのサンプルでは、1クライアントを処理する間は他の接続待ちが止まり、やり取りも1往復で終わっていました。これを以下のように拡張します。
+
+    複数接続の受け付け：listener.incoming() で接続が来るたびに thread::spawn で専用スレッドを起動し、PC B と PC C が同時に接続してもブロックしないようにする。
+
+    双方向のやり取り：接続したストリームをループで読み書きし、受信した内容に応じてサーバーから返信を送る（クライアント側も標準入力から複数行送信できるようにする）。
+
+1. サーバー側（PC A：src/main.rs）
+
+PC B・PC C など複数台から同時に接続でき、各接続ごとにループでメッセージを受信して返信します。
+Rust
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::thread;
+
+fn handle_client(mut stream: TcpStream) -> std::io::Result<()> {
+    let peer = stream.peer_addr()?;
+    println!("[接続] {}", peer);
+
+    let reader_stream = stream.try_clone()?;
+    let mut reader = BufReader::new(reader_stream);
+    let mut line = String::new();
+
+    // 切断されるまで行単位で受信し、その都度返信する
+    loop {
+        line.clear();
+        let bytes_read = reader.read_line(&mut line)?;
+        if bytes_read == 0 {
+            println!("[切断] {}", peer);
+            break;
+        }
+
+        let msg = line.trim_end();
+        println!("[受信 from {}] {}", peer, msg);
+
+        // サーバー側からクライアントへ双方向で返信
+        let reply = format!("サーバー応答 ({}): {}\n", peer, msg);
+        stream.write_all(reply.as_bytes())?;
+        stream.flush()?;
+    }
+
+    Ok(())
+}
+
+fn main() -> std::io::Result<()> {
+    let listener = TcpListener::bind("0.0.0.0:7878")?;
+    println!("サーバー起動中... 0.0.0.0:7878 で複数接続を待機中");
+
+    for incoming in listener.incoming() {
+        match incoming {
+            Ok(stream) => {
+                // クライアントごとにスレッドを割り当てて並行処理
+                thread::spawn(move || {
+                    if let Err(e) = handle_client(stream) {
+                        eprintln!("[通信エラー] {}", e);
+                    }
+                });
+            }
+            Err(e) => {
+                eprintln!("[接続受付エラー] {}", e);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+2. クライアント側（PC B・PC C：src/main.rs）
+
+同じクライアントコードを PC B と PC C の両方に配置し、それぞれ別々に起動します。ターミナルで文字を入力して Enter を押すと送信され、サーバーからの返信が表示されます（quit で終了）。
+Rust
+
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::TcpStream;
+
+fn main() -> std::io::Result<()> {
+    let server_addr = "<PC_A_のIPアドレス>:7878";
+    let mut stream = TcpStream::connect(server_addr)?;
+    println!("{} に接続しました。メッセージを入力してEnter（quitで終了）", server_addr);
+
+    let reader_stream = stream.try_clone()?;
+    let mut server_reader = BufReader::new(reader_stream);
+
+    let stdin = io::stdin();
+    for line in stdin.lock().lines() {
+        let input = line?;
+        if input == "quit" {
+            break;
+        }
+
+        // 送信
+        stream.write_all(format!("{}\n", input).as_bytes())?;
+        stream.flush()?;
+
+        // サーバーからの返信を受信
+        let mut response = String::new();
+        if server_reader.read_line(&mut response)? > 0 {
+            println!("返信: {}", response.trim_end());
+        }
+    }
+
+    Ok(())
+}
+
+3. 3台での動作確認の手順
+
+    PC A でサーバーを起動する（sudo ufw allow 7878/tcp が必要な環境では事前に許可）。
+
+    PC B でクライアントを起動し、メッセージを送信する。PC A に [接続] <PC_B_のIP> と表示され、返信が返ることを確認する。
+
+    PC B を終了せずに、PC C でもクライアントを起動してメッセージを送信する。PC A に [接続] <PC_C_のIP> が追加され、PC B と PC C の両方が同時にやり取りできることを確認する。
+
+さらに発展させる際のポイント
+
+    全接続へのブロードキャスト（チャット化）：PC B の発言を PC C にも配りたい場合は、Arc<Mutex<Vec<TcpStream>>> のように接続一覧をスレッド間で共有し、受信したメッセージを他のストリームにも書き込む形にします。
+
+    非同期処理（tokio）への移行：数十〜数百以上の接続や、受信待ちと送信待ちを完全に独立させたい場合は、非同期ランタイムの tokio を使うのが一般的です
